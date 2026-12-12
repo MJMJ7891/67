@@ -131,9 +131,17 @@ CFG["item".."Metal"]   = false
 CFG["item".."Stone"]   = false
 CFG["item".."Wood"]    = false
 CFG["item".."Food"]    = false
+CFG["traceOn"]         = false
 
 local FOV_MIN, FOV_MAX = 30, 400
 local ITEM_MAX  = 100
+
+-- ==================== 子追数据结构 ====================
+local TRACES      = {}
+local TRACE_LIFE  = 1.5
+local TRACE_WIDTH = 2
+local traceLines  = {}
+-- ======================================================
 
 local ACCENT = Color3.fromRGB(100, 160, 255)
 local SCOPE_COLOR = Color3.fromRGB(50, 210, 140)
@@ -215,6 +223,25 @@ local WEAPON_CN = {
     ["cloth"]="布料", ["leather"]="皮革", ["rope"]="绳子",
     ["wood"]="木头", ["stone chunk"]="石块", ["metal fragment"]="金属碎片",
     ["scrap"]="废料",
+
+    -- ==== 枪械精确名（小写键，逐字符对齐游戏内 Name） ====
+    ["dp-9 mk1"]="格洛克·基础", ["dp-9 mk2"]="格洛克·消音",
+    ["harris 500 mk1"]="雷明顿870·基础", ["harris 500 mk2"]="雷明顿870·瞄具", ["harris 500 mk3"]="雷明顿870·满改",
+    ["mc-10 mk1"]="乌兹·基础", ["mc-10 mk2"]="乌兹·瞄具", ["mc-10 mk3"]="乌兹·满改",
+    ["kl-545 mk1"]="AK-47·基础", ["kl-545 mk2"]="AK-47·瞄具", ["kl-545 mk3"]="AK-47·满改",
+    ["cb45 mk1"]="UMP45·基础", ["cb45 mk2"]="UMP45·瞄具", ["cb45 mk3"]="UMP45·满改",
+    ["lbr-44 mk1"]="蟒蛇左轮·基础",
+    ["japan-7 type 1"]="百式·基础", ["japan-7 type 3"]="百式·满改",
+    ["ordr-12 mk1"]="战术霰弹·基础", ["ordr-12 mk2"]="战术霰弹·瞄具", ["ordr-12 mk3"]="战术霰弹·满改",
+    ["rc 5.56 mk1"]="M4A1·基础", ["rc 5.56 mk2"]="M4A1·瞄具", ["rc 5.56 mk3"]="M4A1·满改",
+    ["pdw90 mk1"]="P90·基础", ["pdw90 mk2"]="P90·瞄具", ["pdw90 mk3"]="P90·满改",
+    ["interstellar-h mk1"]="SCAR·基础", ["interstellar-h mk2"]="SCAR·瞄具", ["interstellar-h mk3"]="SCAR·满改",
+    ["vulture 50 type 1"]="沙鹰·基础", ["vulture 50 type 2"]="沙鹰·瞄具",
+    ["tag-12k type 1"]="短管AK·基础", ["tag-12k type 2"]="短管AK·瞄具", ["tag-12k type 3"]="短管AK·满改",
+    ["attack scalar mk1"]="短剑·基础", ["attack scalar mk2"]="短剑·瞄具", ["attack scalar mk3"]="短剑·满改",
+    ["advanced reaper type 1"]="法玛斯·基础", ["advanced reaper type 2"]="法玛斯·瞄具", ["advanced reaper type 3"]="法玛斯·满改",
+    ["drm-14 mk1"]="M14·基础", ["drm-14 mk2"]="M14·瞄具", ["drm-14 mk3"]="M14·满改",
+    ["lm 249 mk2"]="M249·瞄具",
 }
 
 local WEAPON_LIST = {}
@@ -843,7 +870,7 @@ local function buildUI()
     contentBox = new("Frame", {Size=UDim2.new(0,130,1,-40),Position=UDim2.fromOffset(62,34),BackgroundTransparency=1, ZIndex=10},panel)
     
     local pages = {}
-    local order = {"draw", "aim", "item", "sa", "other"}
+    local order = {"draw", "aim", "item", "sa", "trace", "other"}
     for _,k in ipairs(order) do
         pages[k] = new("ScrollingFrame", {
             Size=UDim2.new(1,0,1,0),
@@ -901,6 +928,13 @@ local function buildUI()
         iy = iy + 26
     end
 
+    -- 子追页
+    makeSwitch(pages.trace, 0, "弹道显示", "traceOn")
+    makeSlider(pages.trace, 32, "轨迹时长ms", 200, 3000, 1500, ACCENT,
+        function(v) TRACE_LIFE = v / 1000 end)
+    makeSlider(pages.trace, 74, "线宽", 1, 6, 2, ACCENT,
+        function(v) TRACE_WIDTH = v end)
+
     local feelBox = new("Frame", {Size=UDim2.new(0, 110, 1, -40), Position=UDim2.fromOffset(202, 34), BackgroundTransparency=1, ZIndex=10}, panel)
     new("Frame", {Size=UDim2.new(0, 1, 1, -6), Position=UDim2.fromOffset(-6, 3), ZIndex=11,
         BackgroundColor3=Color3.fromRGB(60, 70, 95), BackgroundTransparency=0.6, BorderSizePixel=0}, feelBox)
@@ -948,7 +982,7 @@ local function buildUI()
 
     local tabs = {}
     local tabStrokes = {}
-    local labels = {draw="绘制",aim="自瞄",item="物资",sa="寂寞",other="其他"}
+    local labels = {draw="绘制",aim="自瞄",item="物资",sa="寂寞",trace="子追",other="其他"}
     local currentTab = "draw"
     local function selectTab(name)
         currentTab = name
@@ -1080,7 +1114,15 @@ local function buildUI()
         BONE_LIST = {}
         for key, lab in pairs(itemLabels) do destroyItemLabel(lab) end
         itemLabels = {}
+        for _, l in ipairs(traceLines) do
+            pcall(function()
+                if l.mode == "drawing" then l.obj:Remove() else l.obj:Destroy() end
+            end)
+        end
+        traceLines = {}
+        TRACES = {}
         CFG["saOn"] = false
+        CFG["traceOn"] = false
         uninstallSAHooks()
         if GUI then GUI:Destroy() end
         for _,b in ipairs(balls) do if b.gui then b.gui:Destroy() end end
@@ -1178,6 +1220,74 @@ do
     end)
     if ok then BoneDrawing = Drawing end
 end
+
+-- ==================== 子追绘制 ====================
+local function ensureTraceLine(i)
+    local line = traceLines[i]
+    if line then return line end
+    if BoneDrawing then
+        local l = BoneDrawing.new("Line")
+        l.Thickness = TRACE_WIDTH
+        l.Transparency = 1
+        l.Visible = false
+        line = { obj = l, mode = "drawing" }
+    else
+        local f = new("Frame", {BackgroundColor3 = Color3.new(1,1,1), BorderSizePixel = 0, Visible = false, ZIndex = 3}, GUI)
+        line = { obj = f, mode = "frame" }
+    end
+    traceLines[i] = line
+    return line
+end
+
+local function drawTraces()
+    if not GUI or not cam then return end
+    local now = os.clock()
+    for i = #TRACES, 1, -1 do
+        if now - TRACES[i].t > TRACE_LIFE then
+            table.remove(TRACES, i)
+        end
+    end
+    local drawable = {}
+    for i = 1, #TRACES do
+        local tr = TRACES[i]
+        local p1, on1 = cam:WorldToViewportPoint(tr.from)
+        local p2, on2 = cam:WorldToViewportPoint(tr.to)
+        if on1 and on2 and p1.Z > 0 and p2.Z > 0 then
+            drawable[#drawable + 1] = { tr = tr, p1 = p1, p2 = p2 }
+        end
+    end
+    for i = 1, #drawable do
+        local d = drawable[i]
+        local line = ensureTraceLine(i)
+        local alpha = math.clamp(1 - (now - d.tr.t) / TRACE_LIFE, 0, 1)
+        if line.mode == "drawing" then
+            line.obj.From = Vector2.new(d.p1.X, d.p1.Y)
+            line.obj.To = Vector2.new(d.p2.X, d.p2.Y)
+            line.obj.Color = d.tr.color
+            line.obj.Thickness = TRACE_WIDTH
+            line.obj.Transparency = alpha
+            line.obj.Visible = true
+        else
+            local dx, dy = d.p2.X - d.p1.X, d.p2.Y - d.p1.Y
+            local len = math.sqrt(dx*dx + dy*dy)
+            if len > 0.5 then
+                line.obj.Position = UDim2.fromOffset(d.p1.X, d.p1.Y)
+                line.obj.Size = UDim2.fromOffset(len, TRACE_WIDTH)
+                line.obj.Rotation = math.deg(math.atan2(dy, dx))
+                line.obj.BackgroundColor3 = d.tr.color
+                line.obj.BackgroundTransparency = 1 - alpha
+                line.obj.Visible = true
+            else
+                line.obj.Visible = false
+            end
+        end
+    end
+    for i = #drawable + 1, #traceLines do
+        local l = traceLines[i]
+        if l and l.obj.Visible then l.obj.Visible = false end
+    end
+end
+-- ======================================================
 
 local function createBoneRenderer()
     if BoneDrawing then
@@ -1533,6 +1643,18 @@ installSAHooks = function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(...)
             local method = getnamecallmethod()
+            -- 子追：拦截 Combat 的 shoot
+            if CFG["traceOn"] and not checkcaller() then
+                local self0 = ...
+                if self0 and method == "FireServer" and self0.Name == "Combat" then
+                    local a = { select(2, ...) }
+                    if a[1] == "shoot" and typeof(a[2]) == "Vector3" and typeof(a[3]) == "Vector3" then
+                        local col = (typeof(a[4]) == "Color3") and a[4] or Color3.fromRGB(255, 80, 80)
+                        if #TRACES >= 128 then table.remove(TRACES, 1) end
+                        table.insert(TRACES, { from = a[2], to = a[3], color = col, t = os.clock() })
+                    end
+                end
+            end
             local part = currentSAPart
             if not CFG["saOn"] or not part or not part.Parent then return oldNamecall(...) end
             if not SA_METHODS[method] or checkcaller() then return oldNamecall(...) end
@@ -2086,15 +2208,18 @@ bind(RS.RenderStepped:Connect(function(dt)
         NPCs = {}
     end
     drawItemESP()
+    drawTraces()
     local needTarget = (CFG["aim".."Assist"] and wantAim) or CFG["show".."Fov"]
     AIM = needTarget and pickTarget() or nil
-    if CFG["saOn"] and not SA_READY and not saUnhook then
+    local needHook = CFG["saOn"] or CFG["traceOn"]
+    if needHook and not saUnhook then
         if SA_HOOK_CAPABLE then
             installSAHooks()
         else
             CFG["saOn"] = false
+            CFG["traceOn"] = false
         end
-    elseif not CFG["saOn"] and saUnhook then
+    elseif not needHook and saUnhook then
         uninstallSAHooks()
     end
     currentSAPart = CFG["saOn"] and pickSilentTarget() or nil
