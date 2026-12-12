@@ -83,9 +83,6 @@ CFG["name"]        = true
 CFG["health"]      = true
 CFG["distance"]    = true
 CFG["weaponESP"]   = true
-CFG["show".."Tracer"] = true -- 弹道默认开启
-CFG["tracerColor"] = Color3.fromRGB(190, 120, 255) -- 弹道颜色
-CFG["tracerThickness"] = 2 -- 弹道粗细
 CFG["color"]       = Color3.fromRGB(255, 60, 60)
 CFG["vis".."Color"]    = Color3.fromRGB(0, 255, 100)
 CFG["skelOccludedColor"]   = Color3.fromRGB(120,120,120)
@@ -463,22 +460,15 @@ local SnowLayer = nil
 local SnowFlakes = {}
 local SnowAccum = 0
 
--- 弹道对象
-local OwnTracerDraw = nil
-if Drawing then
-    OwnTracerDraw = Drawing.new("Line")
-    OwnTracerDraw.Visible = false
-    OwnTracerDraw.Color = CFG["tracerColor"]
-    OwnTracerDraw.Thickness = CFG["tracerThickness"]
-    OwnTracerDraw.Transparency = 0.9
-end
+local SNOW_MAX = 16
+local SNOW_SPAWN_INTERVAL = 0.25
 
 local function updateSnow(dt)
     if not SnowLayer or isMin then return end
     SnowAccum = SnowAccum + dt
-    if SnowAccum > 0.1 and #SnowFlakes < 60 then
+    if SnowAccum > SNOW_SPAWN_INTERVAL and #SnowFlakes < SNOW_MAX then
         SnowAccum = 0
-        local size = math.random(10, 24)
+        local size = math.random(14, 24)
         local flake = new("TextLabel", {
             Size = UDim2.fromOffset(size, size),
             BackgroundTransparency = 1,
@@ -486,7 +476,8 @@ local function updateSnow(dt)
             TextColor3 = Color3.fromRGB(200, 220, 255),
             TextTransparency = math.random(30, 70) / 100,
             Font = Enum.Font.GothamBold,
-            TextScaled = true,
+            TextSize = size,
+            TextScaled = false,
             Position = UDim2.new(math.random(), 0, -0.1, 0),
             ZIndex = 1,
             Active = false,
@@ -756,39 +747,6 @@ end
 local BONE_LIST = {}
 local destroySkeleton
 
--- 增加颜色选择按钮
-local function makeColorBtn(page, y, label)
-    local row = new("Frame", { Size = UDim2.new(1,0,0,26), Position = UDim2.fromOffset(0,y),
-        BackgroundColor3=ELEM_BG, ZIndex = 11 }, page)
-    corner(row,6)
-    local lbl = new("TextLabel", { Size=UDim2.new(1,-44,1,0), Position=UDim2.fromOffset(8,0), BackgroundTransparency=1,
-        Text=label, Font=Enum.Font.Gotham, TextSize=11, TextXAlignment=Enum.TextXAlignment.Left, TextColor3=TEXT_COLOR, ZIndex = 12 }, row)
-    local btn = new("TextButton", { Size=UDim2.new(1,0,1,0), BackgroundTransparency=1, Text="", ZIndex = 13 }, row)
-    
-    local colors = {
-        {name="紫", c=Color3.fromRGB(190, 120, 255)},
-        {name="红", c=Color3.fromRGB(255, 60, 60)},
-        {name="绿", c=Color3.fromRGB(0, 255, 100)},
-        {name="蓝", c=Color3.fromRGB(100, 160, 255)},
-        {name="黄", c=Color3.fromRGB(255, 255, 0)},
-    }
-    local cIdx = 1
-    for i, v in ipairs(colors) do
-        if v.c == CFG["tracerColor"] then cIdx = i; break end
-    end
-    lbl.Text = label .. " [" .. colors[cIdx].name .. "]"
-    
-    local function switchColor()
-        if isMin then return end
-        cIdx = cIdx + 1
-        if cIdx > #colors then cIdx = 1 end
-        CFG["tracerColor"] = colors[cIdx].c
-        lbl.Text = label .. " [" .. colors[cIdx].name .. "]"
-        if OwnTracerDraw then OwnTracerDraw.Color = CFG["tracerColor"] end
-    end
-    btn.Activated:Connect(switchColor)
-end
-
 local function buildUI()
     GUI = new("ScreenGui", {Name=randGuiName,ResetOnSpawn=false,DisplayOrder=999,IgnoreGuiInset=true},guiParent())
     
@@ -943,15 +901,6 @@ local function buildUI()
         iy = iy + 26
     end
 
-    -- 其他设置页（弹道设置）
-    makeSwitch(pages.other, 0, "自身弹道", "showTracer")
-    makeColorBtn(pages.other, 36, "弹道颜色")
-    makeSlider(pages.other, 72, "弹道粗细", 1, 10, CFG["tracerThickness"], ACCENT,
-        function(v) 
-            CFG["tracerThickness"] = v 
-            if OwnTracerDraw then OwnTracerDraw.Thickness = v end
-        end)
-    
     local feelBox = new("Frame", {Size=UDim2.new(0, 110, 1, -40), Position=UDim2.fromOffset(202, 34), BackgroundTransparency=1, ZIndex=10}, panel)
     new("Frame", {Size=UDim2.new(0, 1, 1, -6), Position=UDim2.fromOffset(-6, 3), ZIndex=11,
         BackgroundColor3=Color3.fromRGB(60, 70, 95), BackgroundTransparency=0.6, BorderSizePixel=0}, feelBox)
@@ -1135,7 +1084,6 @@ local function buildUI()
         uninstallSAHooks()
         if GUI then GUI:Destroy() end
         for _,b in ipairs(balls) do if b.gui then b.gui:Destroy() end end
-        if OwnTracerDraw then OwnTracerDraw:Remove() end
         DEAD = true
     end)
 end
@@ -1685,6 +1633,8 @@ end
 
 local AIM = nil
 local recoilAcc = 0
+local npcPool = setmetatable({}, {__mode = "k"})
+local itemPool = setmetatable({}, {__mode = "k"})
 local NPC_REFRESH = 2.0
 local NPC_LIMIT = 150
 local lastNPCScan = -1
@@ -1699,16 +1649,18 @@ local function refreshNPC()
     lastNPCScan = now
     local tmp = {}
     local n = 0
-    for _, desc in ipairs(workspace:GetDescendants()) do
-        if desc:IsA("Model") then
-            local hum = desc:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 and desc:FindFirstChild("Head") then
-                if not P:GetPlayerFromCharacter(desc) then
+    for model in pairs(npcPool) do
+        if not model.Parent then
+            npcPool[model] = nil
+        else
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 and model:FindFirstChild("Head") then
+                if not P:GetPlayerFromCharacter(model) then
                     n = n + 1
                     if n > NPC_LIMIT then break end
-                    tmp[n] = desc
-                    npcLabel[desc] = tr(desc.Name)
-                    npcBoss[desc] = isBossName(desc.Name)
+                    tmp[n] = model
+                    npcLabel[model] = tr(model.Name)
+                    npcBoss[model] = isBossName(model.Name)
                 end
             end
         end
@@ -1758,6 +1710,49 @@ local function matchItemCatCached(name)
     return c
 end
 
+-- ========== 候选池初始化 + 增量监听 ==========
+for _, d in ipairs(workspace:GetDescendants()) do
+    if d:IsA("Model") then
+        if d:FindFirstChildOfClass("Humanoid") and d:FindFirstChild("Head") then
+            npcPool[d] = true
+        end
+    elseif d:IsA("BasePart") then
+        local n = d.Name
+        if n ~= "" and n ~= "Handle" and matchItemCatCached(n) then
+            itemPool[d] = true
+        end
+    end
+end
+
+workspace.DescendantAdded:Connect(function(inst)
+    if inst:IsA("Model") then
+        if inst:FindFirstChildOfClass("Humanoid") and inst:FindFirstChild("Head") then
+            npcPool[inst] = true
+        end
+    elseif inst:IsA("BasePart") then
+        local n = inst.Name
+        if n ~= "" and n ~= "Handle" and matchItemCatCached(n) then
+            itemPool[inst] = true
+        end
+        local m = inst.Parent
+        if m and m:IsA("Model") then
+            if m:FindFirstChildOfClass("Humanoid") and m:FindFirstChild("Head") then
+                npcPool[m] = true
+            end
+        end
+    elseif inst:IsA("Humanoid") then
+        local m = inst.Parent
+        if m and m:IsA("Model") and m:FindFirstChild("Head") then
+            npcPool[m] = true
+        end
+    end
+end)
+
+workspace.DescendantRemoving:Connect(function(inst)
+    if npcPool[inst] then npcPool[inst] = nil end
+    if itemPool[inst] then itemPool[inst] = nil end
+end)
+
 local function refreshItems()
     local now = os.clock()
     if now - lastItemScan < ITEM_SCAN_INTERVAL then return end
@@ -1766,19 +1761,21 @@ local function refreshItems()
     if not cam then itemCache = found; return end
     local camPos = cam.CFrame.Position
     local n = 0
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("BasePart") and d.Name ~= "" and d.Name ~= "Handle" then
-            local cat = matchItemCatCached(d.Name)
+    for part in pairs(itemPool) do
+        if not part.Parent then
+            itemPool[part] = nil
+        else
+            local cat = matchItemCatCached(part.Name)
             if cat and CFG[cat.key] then
-                if not isCharacterPart(d) then
-                    local dist = (d.Position - camPos).Magnitude
+                if not isCharacterPart(part) then
+                    local dist = (part.Position - camPos).Magnitude
                     if dist <= ITEM_MAX_DIST then
-                        local model = d:FindFirstAncestorWhichIsA("Model")
-                        local key = model or d
+                        local model = part:FindFirstAncestorWhichIsA("Model")
+                        local key = model or part
                         if not found[key] then
                             n = n + 1
                             if n > ITEM_LIMIT then break end
-                            found[key] = { part = d, cat = cat }
+                            found[key] = { part = part, cat = cat }
                         end
                     end
                 end
@@ -1840,52 +1837,6 @@ local function drawItemESP()
             destroyItemLabel(lab)
             itemLabels[key] = nil
         end
-    end
-end
-
--- 自身弹道更新逻辑（更加宽容的起点寻找）
-local function updateOwnTracer()
-    if not OwnTracerDraw then return end
-    if not CFG["show".."Tracer"] or not lp.Character then
-        if OwnTracerDraw.Visible then OwnTracerDraw.Visible = false end
-        return
-    end
-
-    local char = lp.Character
-    local tool = char:FindFirstChildOfClass("Tool")
-    -- 找枪口：优先 Tool.Handle，其次右手，最后头
-    local startPart = tool and tool:FindFirstChild("Handle") 
-                   or char:FindFirstChild("RightHand") 
-                   or char:FindFirstChild("Right Arm") 
-                   or char:FindFirstChild("Head")
-    
-    if not startPart then
-        if OwnTracerDraw.Visible then OwnTracerDraw.Visible = false end
-        return
-    end
-
-    -- 取屏幕中心作为弹道目标点
-    local vp = cam.ViewportSize
-    local ray = cam:ViewportPointToRay(vp.X / 2, vp.Y / 2)
-    
-    local rp = RaycastParams.new()
-    rp.FilterType = Enum.RaycastFilterType.Exclude
-    rp.FilterDescendantsInstances = { char }
-    local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, rp)
-    
-    local endPos = hit and hit.Position or (ray.Origin + ray.Direction * 1000)
-    
-    local sp1, on1 = cam:WorldToViewportPoint(startPart.Position)
-    local sp2, on2 = cam:WorldToViewportPoint(endPos)
-    
-    if on1 and on2 and sp1.Z > 0 and sp2.Z > 0 then
-        OwnTracerDraw.From = Vector2.new(sp1.X, sp1.Y)
-        OwnTracerDraw.To = Vector2.new(sp2.X, sp2.Y)
-        OwnTracerDraw.Color = CFG["tracerColor"]
-        OwnTracerDraw.Thickness = CFG["tracerThickness"]
-        OwnTracerDraw.Visible = true
-    else
-        OwnTracerDraw.Visible = false
     end
 end
 
@@ -2085,7 +2036,6 @@ bind(RS.RenderStepped:Connect(function(dt)
     if DEAD or not GUI then return end
     
     updateSnow(dt)
-    updateOwnTracer() -- 自身弹道更新
     
     local curCam = workspace.CurrentCamera
     if curCam ~= cam then
