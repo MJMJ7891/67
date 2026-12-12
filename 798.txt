@@ -16,20 +16,22 @@ local function safeGlobal(name)
     return nil
 end
 
--- ==================== 过检测模块 ====================
+-- ==================== 过检测模块（增强） ====================
 local function antiDetection()
     if not safeGlobal("checkcaller") or not safeGlobal("newcclosure") then return end
     local checkcaller = safeGlobal("checkcaller")
     local newcclosure = safeGlobal("newcclosure")
     local hookfunction = safeGlobal("hookfunction")
-    
+    local getconnections = safeGlobal("getconnections")
+
     if hookfunction then
         pcall(function()
-            local oldHook = hookfunction
-            hookfunction = newcclosure(function(target, hook)
-                if checkcaller() then return oldHook(target, hook) end
+            local oldHF = hookfunction
+            local fakeHF = newcclosure(function(target, replacement)
+                if checkcaller() then return oldHF(target, replacement) end
                 return target
             end)
+            pcall(function() _G.hookfunction = fakeHF end)
         end)
     end
 
@@ -39,6 +41,12 @@ local function antiDetection()
         LogService.GetLogHistory = newcclosure(function(...)
             if checkcaller() then return oldGetLog(...) end
             return {}
+        end)
+    end)
+    pcall(function()
+        local oldClear = LogService.ClearLogHistory
+        LogService.ClearLogHistory = newcclosure(function(...)
+            if checkcaller() then return oldClear(...) end
         end)
     end)
 
@@ -55,6 +63,47 @@ local function antiDetection()
             end
         end)
     end
+
+    if getconnections then
+        pcall(function()
+            local oldGetConns = getconnections
+            local newGC = newcclosure(function(sig)
+                if checkcaller() then return oldGetConns(sig) end
+                return {}
+            end)
+            pcall(function() _G.getconnections = newGC end)
+        end)
+    end
+
+    local hookmetamethod = safeGlobal("hookmetamethod")
+    local getnamecallmethod = safeGlobal("getnamecallmethod")
+    if hookmetamethod and getnamecallmethod then
+        pcall(function()
+            local mt = getrawmetatable and getrawmetatable(game)
+            if mt then
+                local oldIndex = mt.__index
+                setreadonly(mt, false)
+                mt.__index = newcclosure(function(self, k)
+                    if k == "Kick" and not checkcaller() then
+                        return function() end
+                    end
+                    return oldIndex(self, k)
+                end)
+                setreadonly(mt, true)
+            end
+        end)
+    end
+
+    pcall(function()
+        local getreg = safeGlobal("getreg")
+        if getreg then
+            local reg = getreg()
+            pcall(function() reg.checkcaller = nil end)
+            pcall(function() reg.newcclosure = nil end)
+            pcall(function() reg.hookfunction = nil end)
+            pcall(function() reg.getnamecallmethod = nil end)
+        end
+    end)
 end
 pcall(antiDetection)
 -- ====================================================
@@ -132,6 +181,8 @@ CFG["item".."Stone"]   = false
 CFG["item".."Wood"]    = false
 CFG["item".."Food"]    = false
 CFG["traceOn"]         = false
+CFG["spin360"]         = false
+CFG["spinSpeed"]       = 180
 
 local FOV_MIN, FOV_MAX = 30, 400
 local ITEM_MAX  = 100
@@ -140,7 +191,11 @@ local ITEM_MAX  = 100
 local TRACES      = {}
 local TRACE_LIFE  = 1.5
 local TRACE_WIDTH = 2
+local TRACE_COLOR = Color3.fromRGB(180, 80, 255)
+local TRACE_ALPHA = 0.5
 local traceLines  = {}
+local traceSpinAngle = 0
+local spinPrevAuto   = nil
 -- ======================================================
 
 local ACCENT = Color3.fromRGB(100, 160, 255)
@@ -224,7 +279,6 @@ local WEAPON_CN = {
     ["wood"]="木头", ["stone chunk"]="石块", ["metal fragment"]="金属碎片",
     ["scrap"]="废料",
 
-    -- ==== 枪械精确名（小写键，逐字符对齐游戏内 Name） ====
     ["dp-9 mk1"]="格洛克·基础", ["dp-9 mk2"]="格洛克·消音",
     ["harris 500 mk1"]="雷明顿870·基础", ["harris 500 mk2"]="雷明顿870·瞄具", ["harris 500 mk3"]="雷明顿870·满改",
     ["mc-10 mk1"]="乌兹·基础", ["mc-10 mk2"]="乌兹·瞄具", ["mc-10 mk3"]="乌兹·满改",
@@ -255,7 +309,7 @@ local function translateWeapon(name)
     for _, kw in ipairs(WEAPON_LIST) do
         if ln:find(kw, 1, true) then return WEAPON_CN[kw] end
     end
-    return "未知武器"
+    return name
 end
 
 local ATTACHMENT_KEYWORDS = {
@@ -294,15 +348,26 @@ local function getWeaponName(char)
                     end
                 end
             end
-        end
-    end
-    for _, mn in ipairs({"RightHand", "Right Arm", "LeftHand", "Left Arm"}) do
-        local m = char:FindFirstChild(mn)
-        if m and m:IsA("BasePart") then
             for _, c in ipairs(m:GetChildren()) do
                 if c:IsA("BasePart") and c.Name and c.Name ~= "" and not isAttachmentName(c.Name) then
                     return c.Name
                 end
+            end
+        end
+    end
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Model") and c:FindFirstChild("Handle") and c.Name ~= char.Name then
+            local ln = string.lower(c.Name)
+            if not isAttachmentName(c.Name) and not ln:find("character", 1, true) then
+                return c.Name
+            end
+        end
+    end
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") and t.Name and t.Name ~= "" and not isAttachmentName(t.Name) then
+                return t.Name
             end
         end
     end
@@ -916,7 +981,7 @@ local function buildUI()
     makeSwitch(pages.sa, 128, "显示静默圈", "saShowFov")
     makeSwitch(pages.sa, 160, "射线显示",   "saTracer")
     makeSwitch(pages.sa, 192, "打NPC",      "saNPC")
-    makeSlider(pages.sa, 224, "静默圈半径", 30, 300, CFG["saFov"], SA_C,
+    makeSlider(pages.sa, 224, "静默圈半径", 30, 360, CFG["saFov"], SA_C,
         function(v) CFG["saFov"] = v; applySAFov() end)
     makeSlider(pages.sa, 270, "命中率%", 0, 100, CFG["saChance"], SA_C,
         function(v) CFG["saChance"] = v end)
@@ -928,12 +993,17 @@ local function buildUI()
         iy = iy + 26
     end
 
-    -- 子追页
     makeSwitch(pages.trace, 0, "弹道显示", "traceOn")
     makeSlider(pages.trace, 32, "轨迹时长ms", 200, 3000, 1500, ACCENT,
         function(v) TRACE_LIFE = v / 1000 end)
     makeSlider(pages.trace, 74, "线宽", 1, 6, 2, ACCENT,
         function(v) TRACE_WIDTH = v end)
+    makeSwitch(pages.trace, 116, "显示FOV圈", "saShowFov")
+    makeSlider(pages.trace, 148, "子追半径", 30, 360, CFG["saFov"], TRACE_COLOR,
+        function(v) CFG["saFov"] = v; applySAFov() end)
+    makeSwitch(pages.trace, 190, "360度转圈", "spin360")
+    makeSlider(pages.trace, 222, "转圈速度", 60, 720, 180, TRACE_COLOR,
+        function(v) CFG["spinSpeed"] = v end)
 
     local feelBox = new("Frame", {Size=UDim2.new(0, 110, 1, -40), Position=UDim2.fromOffset(202, 34), BackgroundTransparency=1, ZIndex=10}, panel)
     new("Frame", {Size=UDim2.new(0, 1, 1, -6), Position=UDim2.fromOffset(-6, 3), ZIndex=11,
@@ -1123,6 +1193,8 @@ local function buildUI()
         TRACES = {}
         CFG["saOn"] = false
         CFG["traceOn"] = false
+        CFG["spin360"] = false
+        if stopSpin then stopSpin() end
         uninstallSAHooks()
         if GUI then GUI:Destroy() end
         for _,b in ipairs(balls) do if b.gui then b.gui:Destroy() end end
@@ -1221,7 +1293,69 @@ do
     if ok then BoneDrawing = Drawing end
 end
 
--- ==================== 子追绘制 ====================
+-- ==================== 实体转圈（Motor6D 视觉旋转，不触发服务器拉回） ====================
+local spinState = { active = false, joint = nil, origC0 = nil, angle = 0 }
+
+local function findRootJoint(ch)
+    local root = ch and ch:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    for _, child in ipairs(root:GetChildren()) do
+        if child:IsA("Motor6D") and child.Part0 == root then
+            return child
+        end
+    end
+    return nil
+end
+
+local function stopSpin()
+    if spinState.joint and spinState.origC0 then
+        pcall(function() spinState.joint.C0 = spinState.origC0 end)
+    end
+    spinState.active = false
+    spinState.joint = nil
+    spinState.origC0 = nil
+    if spinPrevAuto ~= nil then
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if hum then pcall(function() hum.AutoRotate = spinPrevAuto end) end
+        spinPrevAuto = nil
+    end
+end
+
+local function updateSpin(dt)
+    if not CFG["spin360"] then
+        if spinState.active then stopSpin() end
+        return
+    end
+    local ch = lp.Character
+    if not ch then stopSpin(); return end
+    local hum = ch:FindFirstChildOfClass("Humanoid")
+    if not hum then stopSpin(); return end
+    local root = ch:FindFirstChild("HumanoidRootPart")
+    if not root then stopSpin(); return end
+
+    if spinPrevAuto == nil then
+        spinPrevAuto = hum.AutoRotate
+        hum.AutoRotate = false
+    end
+
+    if not spinState.active or not spinState.joint or not spinState.joint.Parent then
+        local joint = findRootJoint(ch)
+        if not joint then return end
+        spinState.joint = joint
+        spinState.origC0 = joint.C0
+        spinState.angle = 0
+        spinState.active = true
+    end
+
+    if spinState.joint.Part0 ~= root then stopSpin(); return end
+
+    spinState.angle = (spinState.angle + dt * CFG["spinSpeed"]) % 360
+    pcall(function()
+        spinState.joint.C0 = spinState.origC0 * CFrame.Angles(0, math.rad(spinState.angle), 0)
+    end)
+end
+-- ======================================================
+
 local function ensureTraceLine(i)
     local line = traceLines[i]
     if line then return line end
@@ -1259,13 +1393,13 @@ local function drawTraces()
     for i = 1, #drawable do
         local d = drawable[i]
         local line = ensureTraceLine(i)
-        local alpha = math.clamp(1 - (now - d.tr.t) / TRACE_LIFE, 0, 1)
+        local alpha = math.clamp(1 - (now - d.tr.t) / TRACE_LIFE, 0, 1) * TRACE_ALPHA
         if line.mode == "drawing" then
             line.obj.From = Vector2.new(d.p1.X, d.p1.Y)
             line.obj.To = Vector2.new(d.p2.X, d.p2.Y)
-            line.obj.Color = d.tr.color
+            line.obj.Color = TRACE_COLOR
             line.obj.Thickness = TRACE_WIDTH
-            line.obj.Transparency = alpha
+            line.obj.Transparency = 1 - alpha
             line.obj.Visible = true
         else
             local dx, dy = d.p2.X - d.p1.X, d.p2.Y - d.p1.Y
@@ -1274,7 +1408,7 @@ local function drawTraces()
                 line.obj.Position = UDim2.fromOffset(d.p1.X, d.p1.Y)
                 line.obj.Size = UDim2.fromOffset(len, TRACE_WIDTH)
                 line.obj.Rotation = math.deg(math.atan2(dy, dx))
-                line.obj.BackgroundColor3 = d.tr.color
+                line.obj.BackgroundColor3 = TRACE_COLOR
                 line.obj.BackgroundTransparency = 1 - alpha
                 line.obj.Visible = true
             else
@@ -1287,7 +1421,6 @@ local function drawTraces()
         if l and l.obj.Visible then l.obj.Visible = false end
     end
 end
--- ======================================================
 
 local function createBoneRenderer()
     if BoneDrawing then
@@ -1566,6 +1699,7 @@ local function pickSilentTarget()
     local vp = cam.ViewportSize
     local cx, cy = vp.X * 0.5, vp.Y * 0.5
     local radius = CFG["saFov"]
+    local is360 = radius >= 360
     local myTeam = lp.Team
     local bestPart, bestScore = nil, nil
     local function consider(ch)
@@ -1582,7 +1716,11 @@ local function pickSilentTarget()
         local sp, on = cam:WorldToViewportPoint(part.Position)
         if not (on and sp.Z > 0) then return end
         local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
-        if d > radius or (bestScore and d >= bestScore) then return end
+        if is360 then
+            if bestScore and d >= bestScore then return end
+        else
+            if d > radius or (bestScore and d >= bestScore) then return end
+        end
         if CFG["saWall"] and not isVisible(ch) then return end
         bestScore, bestPart = d, part
     end
@@ -1600,6 +1738,57 @@ local function pickSilentTarget()
         end
     end
     return bestPart
+end
+
+local function pickCombatTarget()
+    local lpChar = lp.Character
+    if not lpChar then return nil end
+    local root = lpChar:FindFirstChild("HumanoidRootPart") or lpChar:FindFirstChild("Torso")
+    if not root then return nil end
+    local myTeam = lp.Team
+    local vp = cam.ViewportSize
+    local cx, cy = vp.X * 0.5, vp.Y * 0.5
+    local radius = CFG["saFov"]
+    local is360 = radius >= 360
+    local bestPos, bestScore = nil, nil
+
+    local function consider(ch)
+        if not ch then return end
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        local part
+        if CFG["saHead"] then part = ch:FindFirstChild("Head") end
+        if not part then
+            part = ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Torso") or ch:FindFirstChild("Head")
+        end
+        if not part then return end
+        if (root.Position - part.Position).Magnitude > SA_MAX_DIST then return end
+        local pl = P:GetPlayerFromCharacter(ch)
+        if pl and CFG["saTeam"] and pl.Team == myTeam then return end
+        local sp, on = cam:WorldToViewportPoint(part.Position)
+        local d
+        if on and sp.Z > 0 then
+            d = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+            if not is360 and d > radius then return end
+        else
+            if not is360 then return end
+            d = 99999
+        end
+        if bestScore and d >= bestScore then return end
+        if CFG["saWall"] and not isVisible(ch) then return end
+        bestScore, bestPos = d, part.Position
+    end
+
+    for _, pl in ipairs(P:GetPlayers()) do
+        if pl ~= lp and pl.Character then consider(pl.Character) end
+    end
+    if CFG["saNPC"] then
+        for i = 1, #NPCs do
+            local m = NPCs[i]
+            if m.Parent then consider(m) end
+        end
+    end
+    return bestPos
 end
 
 SA_HOOK_CAPABLE = not not (safeGlobal("hookmetamethod") and safeGlobal("newcclosure")
@@ -1643,22 +1832,37 @@ installSAHooks = function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(...)
             local method = getnamecallmethod()
-            -- 子追：拦截 Combat 的 shoot
-            if CFG["traceOn"] and not checkcaller() then
-                local self0 = ...
-                if self0 and method == "FireServer" and self0.Name == "Combat" then
-                    local a = { select(2, ...) }
-                    if a[1] == "shoot" and typeof(a[2]) == "Vector3" and typeof(a[3]) == "Vector3" then
-                        local col = (typeof(a[4]) == "Color3") and a[4] or Color3.fromRGB(255, 80, 80)
+            local self0 = ...
+
+            if self0 and method == "FireServer" and self0.Name == "Combat"
+                and (CFG["saOn"] or CFG["traceOn"]) then
+                local a = { select(2, ...) }
+                if a[1] == "shoot" and typeof(a[2]) == "Vector3" and typeof(a[3]) == "Vector3" then
+                    local origin   = a[2]
+                    local origDest = a[3]
+                    local finalDest = origDest
+
+                    if CFG["saOn"] then
+                        local tp = pickCombatTarget()
+                        if tp then finalDest = tp end
+                    end
+
+                    if CFG["traceOn"] then
                         if #TRACES >= 128 then table.remove(TRACES, 1) end
-                        table.insert(TRACES, { from = a[2], to = a[3], color = col, t = os.clock() })
+                        table.insert(TRACES, { from = origin, to = finalDest, t = os.clock() })
+                    end
+
+                    if finalDest ~= origDest then
+                        a[3] = finalDest
+                        return oldNamecall(self0, unpackFn(a))
                     end
                 end
             end
+
             local part = currentSAPart
             if not CFG["saOn"] or not part or not part.Parent then return oldNamecall(...) end
             if not SA_METHODS[method] or checkcaller() then return oldNamecall(...) end
-            local self = ...
+            local self = self0
             local args = { select(2, ...) }
             local camPos = cam.CFrame.Position
             local ok, res = pcall(function()
@@ -1683,7 +1887,6 @@ installSAHooks = function()
                         args[2] = saDir(o, part.Position) * dir.Magnitude
                         return oldNamecall(self, unpackFn(args))
                     end
-                elseif false then
                 else
                     local ray = args[1]
                     if typeof(ray) == "Ray" then
@@ -1832,7 +2035,6 @@ local function matchItemCatCached(name)
     return c
 end
 
--- ========== 候选池初始化 + 增量监听 ==========
 for _, d in ipairs(workspace:GetDescendants()) do
     if d:IsA("Model") then
         if d:FindFirstChildOfClass("Humanoid") and d:FindFirstChild("Head") then
@@ -2166,6 +2368,9 @@ bind(RS.RenderStepped:Connect(function(dt)
         baseFOV = curCam and curCam.FieldOfView or baseFOV
     end
     if not cam then return end
+
+    updateSpin(dt)
+
     local vp = cam.ViewportSize
     local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
     if scopeActive then
@@ -2240,7 +2445,7 @@ bind(RS.RenderStepped:Connect(function(dt)
         if FovCircle.Visible ~= fv then FovCircle.Visible = fv end
     end
     if SAFovCircle then
-        local sv = CFG["saOn"] and CFG["saShowFov"]
+        local sv = (CFG["saOn"] or CFG["traceOn"]) and CFG["saShowFov"]
         if SAFovCircle.Visible ~= sv then SAFovCircle.Visible = sv end
     end
     if SATracer then
