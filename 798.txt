@@ -182,8 +182,19 @@ CFG["item".."Food"]    = false
 CFG["traceOn"]         = false
 CFG["traceAim"]        = false
 CFG["traceFov"]        = true
+CFG["traceDebug"]      = false
 CFG["spin360"]         = false
 CFG["spinSpeed"]       = 360
+CFG["fastReload"]      = false
+CFG["fastReloadTime"]  = 0.1
+CFG["fireRate"]        = false
+CFG["fireRateMul"]     = 2
+CFG["weaponScanDebug"] = false
+CFG["speedOn"]         = false
+CFG["speedMul"]        = 2
+CFG["jumpOn"]          = false
+CFG["jumpMul"]         = 2
+CFG["speedBypass"]     = true
 
 local FOV_MIN, FOV_MAX = 30, 400
 local ITEM_MAX  = 100
@@ -1007,16 +1018,33 @@ local function buildUI()
 
     makeSwitch(pages.trace, 0, "弹道显示", "traceOn")
     makeSwitch(pages.trace, 32, "子追拐弯", "traceAim")
-    makeSlider(pages.trace, 64, "轨迹时长ms", 200, 3000, 1500, ACCENT,
+    makeSwitch(pages.trace, 64, "调试输出", "traceDebug")
+    makeSlider(pages.trace, 96, "轨迹时长ms", 200, 3000, 1500, ACCENT,
         function(v) TRACE_LIFE = v / 1000 end)
-    makeSlider(pages.trace, 106, "线宽", 1, 6, 2, ACCENT,
+    makeSlider(pages.trace, 138, "线宽", 1, 6, 2, ACCENT,
         function(v) TRACE_WIDTH = v end)
-    makeSwitch(pages.trace, 148, "显示FOV圈", "traceFov")
-    makeSlider(pages.trace, 180, "子追半径", 30, 360, TRACE_FOV, TRACE_COLOR,
+    makeSwitch(pages.trace, 180, "显示FOV圈", "traceFov")
+    makeSlider(pages.trace, 212, "子追半径", 30, 360, TRACE_FOV, TRACE_COLOR,
         function(v) TRACE_FOV = v; applyTraceFov() end)
-    makeSwitch(pages.trace, 222, "360度转圈", "spin360")
-    makeSlider(pages.trace, 254, "转圈速度", 60, 1440, 360, TRACE_COLOR,
+    makeSwitch(pages.trace, 254, "360度转圈", "spin360")
+    makeSlider(pages.trace, 286, "转圈速度", 60, 1440, 360, TRACE_COLOR,
         function(v) CFG["spinSpeed"] = v end)
+
+    -- 其他页
+    makeSwitch(pages.other, 0, "0.1秒换弹", "fastReload")
+    makeSlider(pages.other, 32, "换弹ms", 50, 1000, 100, ACCENT,
+        function(v) CFG["fastReloadTime"] = v / 1000 end)
+    makeSwitch(pages.other, 74, "射速加速", "fireRate")
+    makeSlider(pages.other, 106, "射速倍率x10", 10, 100, 20, ACCENT,
+        function(v) CFG["fireRateMul"] = v / 10 end)
+    makeSwitch(pages.other, 148, "扫描打印(一次)", "weaponScanDebug")
+    makeSwitch(pages.other, 180, "加速", "speedOn")
+    makeSlider(pages.other, 212, "速度倍率x10", 10, 100, 20, ACCENT,
+        function(v) CFG["speedMul"] = v / 10 end)
+    makeSwitch(pages.other, 254, "跳跃加速", "jumpOn")
+    makeSlider(pages.other, 286, "跳跃倍率x10", 10, 100, 20, ACCENT,
+        function(v) CFG["jumpMul"] = v / 10 end)
+    makeSwitch(pages.other, 328, "加速过检测", "speedBypass")
 
     local feelBox = new("Frame", {Size=UDim2.new(0, 110, 1, -40), Position=UDim2.fromOffset(202, 34), BackgroundTransparency=1, ZIndex=10}, panel)
     new("Frame", {Size=UDim2.new(0, 1, 1, -6), Position=UDim2.fromOffset(-6, 3), ZIndex=11,
@@ -1208,7 +1236,12 @@ local function buildUI()
         CFG["traceOn"] = false
         CFG["traceAim"] = false
         CFG["spin360"] = false
+        CFG["fastReload"] = false
+        CFG["fireRate"] = false
+        CFG["speedOn"] = false
+        CFG["jumpOn"] = false
         if stopSpin then stopSpin() end
+        if stopSpeed then stopSpeed() end
         uninstallSAHooks()
         if GUI then GUI:Destroy() end
         for _,b in ipairs(balls) do if b.gui then b.gui:Destroy() end end
@@ -1367,6 +1400,200 @@ local function updateSpin(dt)
     pcall(function()
         spinState.joint.C0 = spinState.origC0 * CFrame.Angles(0, math.rad(spinState.angle), 0)
     end)
+end
+-- ======================================================
+
+-- ==================== 加速 / 跳跃 ====================
+local speedState = {
+    active = false,
+    jumpActive = false,
+    hookObj = nil,
+    origWalk = 16,
+    origJump = 50,
+    hookedChar = nil,
+}
+
+local function installSpeedHooks()
+    if speedState.hookObj then return true end
+    local hookmetamethod = safeGlobal("hookmetamethod")
+    local newcclosure = safeGlobal("newcclosure")
+    local checkcaller = safeGlobal("checkcaller")
+    if not (hookmetamethod and newcclosure and checkcaller) then return false end
+
+    local oldIndex
+    local ok = pcall(function()
+        oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, key)
+            if checkcaller() then
+                return oldIndex(self, key)
+            end
+            if self and typeof(self) == "Instance" and self:IsA("Humanoid") then
+                if CFG["speedOn"] and (key == "WalkSpeed" or key == "walkSpeed") then
+                    if self.Parent == lp.Character then
+                        return speedState.origWalk
+                    end
+                elseif CFG["jumpOn"] and (key == "JumpPower" or key == "jumpPower") then
+                    if self.Parent == lp.Character then
+                        return speedState.origJump
+                    end
+                end
+            end
+            return oldIndex(self, key)
+        end))
+    end)
+    if ok and oldIndex then
+        speedState.hookObj = oldIndex
+        return true
+    end
+    return false
+end
+
+local function stopSpeed()
+    if speedState.hookObj then
+        pcall(function() speedState.hookObj:UnHook() end)
+        speedState.hookObj = nil
+    end
+    local ch = lp.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function() hum.WalkSpeed = speedState.origWalk end)
+        pcall(function() hum.JumpPower = speedState.origJump end)
+    end
+    speedState.active = false
+    speedState.jumpActive = false
+    speedState.hookedChar = nil
+end
+
+local function updateSpeed(dt)
+    if not (CFG["speedOn"] or CFG["jumpOn"]) then
+        if speedState.active or speedState.jumpActive or speedState.hookObj then stopSpeed() end
+        return
+    end
+    local ch = lp.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if not (ch and hum) then stopSpeed(); return end
+
+    if speedState.hookedChar ~= ch then
+        speedState.origWalk = hum.WalkSpeed
+        speedState.origJump = hum.JumpPower
+        speedState.hookedChar = ch
+    end
+
+    if CFG["speedBypass"] and not speedState.hookObj then
+        installSpeedHooks()
+    end
+
+    if CFG["speedOn"] then
+        local target = speedState.origWalk * CFG["speedMul"]
+        if math.abs(hum.WalkSpeed - target) > 0.05 then
+            pcall(function() hum.WalkSpeed = target end)
+        end
+        speedState.active = true
+    elseif speedState.active then
+        pcall(function() hum.WalkSpeed = speedState.origWalk end)
+        speedState.active = false
+    end
+
+    if CFG["jumpOn"] then
+        local jtarget = speedState.origJump * CFG["jumpMul"]
+        if math.abs(hum.JumpPower - jtarget) > 0.05 then
+            pcall(function() hum.JumpPower = jtarget end)
+        end
+        speedState.jumpActive = true
+    elseif speedState.jumpActive then
+        pcall(function() hum.JumpPower = speedState.origJump end)
+        speedState.jumpActive = false
+    end
+end
+-- ======================================================
+
+-- ==================== 换弹 / 射速 ====================
+local RELOAD_KEYS = {
+    ["reloadtime"]=true, ["reloadspeed"]=true, ["reloadduration"]=true,
+    ["reloadcd"]=true, ["reloadcooldown"]=true, ["reloadinterval"]=true,
+    ["reloadingtime"]=true, ["reload"]=true, ["reloaddelay"]=true,
+}
+local FIRE_KEYS = {
+    ["firerate"]=true, ["firedelay"]=true, ["shootcooldown"]=true,
+    ["cooldown"]=true, ["firecooldown"]=true, ["fireinterval"]=true,
+    ["rateoffire"]=true, ["rpm"]=true, ["shootrate"]=true,
+    ["firetime"]=true, ["delay"]=true, ["shootdelay"]=true,
+}
+
+local weaponScanAccum = 0
+local WEAPON_SCAN_INTERVAL = 0.1
+
+local function scanValueObjects(container, fastReload, fireRate, mul, reloadTime)
+    if not container then return end
+    local list = container:GetDescendants()
+    for i = 1, #list do
+        local obj = list[i]
+        if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+            local ln = string.lower(obj.Name)
+            if fastReload and RELOAD_KEYS[ln] then
+                pcall(function() obj.Value = reloadTime end)
+            end
+            if fireRate and FIRE_KEYS[ln] then
+                local orig = obj:GetAttribute("_798OrigFire")
+                if orig == nil then
+                    orig = obj.Value
+                    pcall(function() obj:SetAttribute("_798OrigFire", orig) end)
+                end
+                if orig and orig > 0 then
+                    pcall(function() obj.Value = orig / mul end)
+                end
+            end
+        end
+    end
+end
+
+local function scanWeaponStats(dt)
+    if not CFG["fastReload"] and not CFG["fireRate"] and not CFG["weaponScanDebug"] then
+        weaponScanAccum = 0
+        return
+    end
+    weaponScanAccum = weaponScanAccum + dt
+    if weaponScanAccum < WEAPON_SCAN_INTERVAL then return end
+    weaponScanAccum = 0
+
+    local ch = lp.Character
+    if not ch then return end
+
+    if CFG["weaponScanDebug"] then
+        CFG["weaponScanDebug"] = false
+        print("=== 武器扫描开始 ===")
+        local tool = ch:FindFirstChildOfClass("Tool")
+        if tool then
+            print("[Tool]", tool.Name)
+            for _, obj in ipairs(tool:GetDescendants()) do
+                if obj:IsA("ValueBase") then
+                    print("  ", obj.ClassName, obj.Name, "=", tostring(obj.Value))
+                end
+            end
+            for k, v in pairs(tool:GetAttributes()) do
+                print("  [attr]", k, "=", tostring(v))
+            end
+        else
+            print("[Tool] 无（未持械）")
+        end
+        for _, obj in ipairs(ch:GetDescendants()) do
+            if obj:IsA("ValueBase") and obj.Parent ~= tool then
+                print("  [char]", obj.ClassName, obj.Name, "=", tostring(obj.Value),
+                    " parent=", obj.Parent and obj.Parent.Name or "nil")
+            end
+        end
+        print("=== 武器扫描结束 ===")
+    end
+
+    scanValueObjects(ch, CFG["fastReload"], CFG["fireRate"], CFG["fireRateMul"], CFG["fastReloadTime"])
+
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    if bp then
+        for _, tool in ipairs(bp:GetChildren()) do
+            if tool:IsA("Tool") then
+                scanValueObjects(tool, CFG["fastReload"], CFG["fireRate"], CFG["fireRateMul"], CFG["fastReloadTime"])
+            end
+        end
+    end
 end
 -- ======================================================
 
@@ -1705,7 +1932,6 @@ local function saDir(origin, pos)
     return d / m
 end
 
--- ==================== 寂寞：raycast 目标 ====================
 local function pickSilentTarget()
     local lpChar = lp.Character
     if not lpChar then return nil end
@@ -1715,7 +1941,7 @@ local function pickSilentTarget()
     local cx, cy = vp.X * 0.5, vp.Y * 0.5
     local radius = CFG["saFov"]
     local is360 = radius >= 360
-    local bestPart, bestScore = nil, nil
+    local bestPart, bestScore = nil, math.huge
     local function consider(ch)
         if not ch then return end
         local hum = ch:FindFirstChildOfClass("Humanoid")
@@ -1728,15 +1954,18 @@ local function pickSilentTarget()
         if not part then return end
         if (root.Position - part.Position).Magnitude > SA_MAX_DIST then return end
         local sp, on = cam:WorldToViewportPoint(part.Position)
-        if not (on and sp.Z > 0) then return end
-        local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
-        if is360 then
-            if bestScore and d >= bestScore then return end
+        local score
+        if on and sp.Z > 0 then
+            local sd = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+            if not is360 and sd > radius then return end
+            score = sd
         else
-            if d > radius or (bestScore and d >= bestScore) then return end
+            if not is360 then return end
+            score = 10000 + (root.Position - part.Position).Magnitude
         end
+        if score >= bestScore then return end
         if CFG["saWall"] and not isVisible(ch) then return end
-        bestScore, bestPart = d, part
+        bestScore, bestPart = score, part
     end
     local players = P:GetPlayers()
     for i = 1, #players do
@@ -1751,21 +1980,21 @@ local function pickSilentTarget()
     end
     return bestPart
 end
--- ======================================================
 
--- ==================== 子追：Combat 拐弯目标 ====================
 local function pickCombatTarget()
     local lpChar = lp.Character
     if not lpChar then return nil end
     local root = lpChar:FindFirstChild("HumanoidRootPart") or lpChar:FindFirstChild("Torso")
     if not root then return nil end
+    local rootPos = root.Position
     local vp = cam.ViewportSize
     local cx, cy = vp.X * 0.5, vp.Y * 0.5
     local radius = TRACE_FOV
     local is360 = radius >= 360
-    local bestPos, bestScore = nil, nil
+    local bestPos, bestScore = nil, math.huge
+    local bestName = nil
 
-    local function consider(ch)
+    local function consider(ch, name)
         if not ch then return end
         local hum = ch:FindFirstChildOfClass("Humanoid")
         if not hum or hum.Health <= 0 then return end
@@ -1775,33 +2004,40 @@ local function pickCombatTarget()
             part = ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Torso") or ch:FindFirstChild("Head")
         end
         if not part then return end
-        if (root.Position - part.Position).Magnitude > SA_MAX_DIST then return end
+        local worldDist = (rootPos - part.Position).Magnitude
+        if worldDist > SA_MAX_DIST then return end
+        local score
         local sp, on = cam:WorldToViewportPoint(part.Position)
-        local d
         if on and sp.Z > 0 then
-            d = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
-            if not is360 and d > radius then return end
+            local sd = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+            if not is360 and sd > radius then return end
+            score = sd
         else
             if not is360 then return end
-            d = 99999
+            score = 10000 + worldDist
         end
-        if bestScore and d >= bestScore then return end
+        if score >= bestScore then return end
         if CFG["saWall"] and not isVisible(ch) then return end
-        bestScore, bestPos = d, part.Position
+        bestScore = score
+        bestPos = part.Position
+        bestName = name
     end
 
     for _, pl in ipairs(P:GetPlayers()) do
-        if pl ~= lp and pl.Character then consider(pl.Character) end
+        if pl ~= lp and pl.Character then consider(pl.Character, pl.Name) end
     end
     if CFG["saNPC"] then
         for i = 1, #NPCs do
             local m = NPCs[i]
-            if m.Parent then consider(m) end
+            if m.Parent then consider(m, "NPC:"..(npcLabel[m] or m.Name)) end
         end
+    end
+
+    if CFG["traceDebug"] and bestPos then
+        print("[子追] 选中:", bestName, "分数:", bestScore)
     end
     return bestPos
 end
--- ======================================================
 
 SA_HOOK_CAPABLE = not not (safeGlobal("hookmetamethod") and safeGlobal("newcclosure")
     and safeGlobal("checkcaller") and safeGlobal("getnamecallmethod"))
@@ -1846,7 +2082,11 @@ installSAHooks = function()
             local method = getnamecallmethod()
             local self0 = ...
 
-            -- ===== 子追：Combat shoot 拐弯 + 记录 =====
+            if self0 and method == "FireServer" and CFG["traceDebug"] then
+                local a = { select(2, ...) }
+                print("[Remote]", self0.Name, unpackFn(a))
+            end
+
             if self0 and method == "FireServer" and self0.Name == "Combat"
                 and (CFG["traceOn"] or CFG["traceAim"]) then
                 local a = { select(2, ...) }
@@ -1865,6 +2105,10 @@ installSAHooks = function()
                         table.insert(TRACES, { from = origin, to = finalDest, t = os.clock() })
                     end
 
+                    if CFG["traceDebug"] then
+                        print("[子追] shoot origin=", origin, "origDest=", origDest, "final=", finalDest)
+                    end
+
                     if finalDest ~= origDest then
                         a[3] = finalDest
                         return oldNamecall(self0, unpackFn(a))
@@ -1872,7 +2116,6 @@ installSAHooks = function()
                 end
             end
 
-            -- ===== 寂寞：raycast 改写 =====
             local part = currentSAPart
             if not CFG["saOn"] or not part or not part.Parent then return oldNamecall(...) end
             if not SA_METHODS[method] or checkcaller() then return oldNamecall(...) end
@@ -2384,6 +2627,8 @@ bind(RS.RenderStepped:Connect(function(dt)
     if not cam then return end
 
     updateSpin(dt)
+    updateSpeed(dt)
+    scanWeaponStats(dt)
 
     local vp = cam.ViewportSize
     local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
@@ -2401,7 +2646,7 @@ bind(RS.RenderStepped:Connect(function(dt)
             aimPos = aimPos + v * (CFG.pred / 1000)
         end
         local alpha = 1 - (CFG.smooth / 100) * 0.97
-        cam.CFrame = cam.CFrame:Lerp(CFG.lookAt and CFrame.lookAt(cam.CFrame.Position, aimPos) or CFrame.new(cam.CFrame.Position, aimPos), math.clamp(alpha, 0.03, 1))
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), math.clamp(alpha, 0.03, 1))
         if CFG.recoil > 0 then
             local maxR = (CFG.recoil / 100) * 0.12
             recoilAcc = math.min(recoilAcc + dt * maxR * 2.2, maxR)
